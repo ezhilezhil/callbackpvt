@@ -1,0 +1,13 @@
+{
+  "name": "stealth-calculator-pwa",
+  "version": "1.0.0",
+  "description": "Disguised Calculator PWA with secret code unlock and two-way Web Push notifications",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "web-push": "^3.6.7"
+  }
+}
