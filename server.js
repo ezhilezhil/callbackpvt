@@ -42,12 +42,20 @@ function loadOrCreateVapidKeys() {
 
 function loadSubscriptions() {
   if (!fs.existsSync(SUBS_FILE)) {
-    return { her: null, him: null };
+    return {};
   }
   try {
-    return JSON.parse(fs.readFileSync(SUBS_FILE, 'utf8'));
+    const data = JSON.parse(fs.readFileSync(SUBS_FILE, 'utf8'));
+    // Migrate old { her, him } format if present
+    if (data && ('her' in data || 'him' in data)) {
+      const migrated = {};
+      if (data.her) migrated.her = data.her;
+      if (data.him) migrated.him = data.him;
+      return migrated;
+    }
+    return data && typeof data === 'object' ? data : {};
   } catch {
-    return { her: null, him: null };
+    return {};
   }
 }
 
@@ -78,39 +86,41 @@ app.get('/api/vapid-public-key', (req, res) => {
 });
 
 app.get('/api/status', (req, res) => {
+  const { deviceId } = req.query;
   const subs = loadSubscriptions();
+  const ids = Object.keys(subs).filter((id) => subs[id] && subs[id].endpoint);
+  const otherDevices = deviceId ? ids.filter((id) => id !== deviceId).length : ids.length;
   res.json({
-    herConnected: Boolean(subs.her),
-    himConnected: Boolean(subs.him)
+    totalDevices: ids.length,
+    otherDevices
   });
 });
 
 app.post('/api/subscribe', (req, res) => {
-  const { role, subscription } = req.body || {};
-  if (!['her', 'him'].includes(role) || !subscription || !subscription.endpoint) {
-    return res.status(400).json({ error: 'Invalid role or subscription' });
+  const { deviceId, subscription } = req.body || {};
+  if (!deviceId || !subscription || !subscription.endpoint) {
+    return res.status(400).json({ error: 'Invalid deviceId or subscription' });
   }
 
   const subs = loadSubscriptions();
-  subs[role] = subscription;
+  subs[deviceId] = subscription;
   saveSubscriptions(subs);
 
-  res.json({ ok: true, role });
+  res.json({ ok: true, totalDevices: Object.keys(subs).length });
 });
 
 app.post('/api/notify', async (req, res) => {
-  const { from, type = 'thinking', customText = '', disguised = true } = req.body || {};
-  if (!['her', 'him'].includes(from)) {
-    return res.status(400).json({ error: 'Invalid sender role' });
+  const { fromDeviceId, type = 'thinking', customText = '', disguised = true } = req.body || {};
+  if (!fromDeviceId) {
+    return res.status(400).json({ error: 'Missing fromDeviceId' });
   }
 
-  const targetRole = from === 'her' ? 'him' : 'her';
   const subs = loadSubscriptions();
-  const targetSub = subs[targetRole];
+  const targetIds = Object.keys(subs).filter((id) => id !== fromDeviceId && subs[id] && subs[id].endpoint);
 
-  if (!targetSub) {
+  if (targetIds.length === 0) {
     return res.status(404).json({
-      error: `The other phone (${targetRole}) has not enabled notifications yet.`
+      error: 'Other phone is not connected yet. Open the app on the other phone once.'
     });
   }
 
@@ -125,22 +135,35 @@ app.post('/api/notify', async (req, res) => {
     payload = map[type] || map.thinking;
   }
 
-  try {
-    await webpush.sendNotification(targetSub, JSON.stringify(payload), {
-      urgency: 'high',
-      TTL: 60
-    });
-    res.json({ ok: true, sentTo: targetRole, payload });
-  } catch (err) {
-    if (err.statusCode === 404 || err.statusCode === 410) {
-      subs[targetRole] = null;
-      saveSubscriptions(subs);
-      return res.status(410).json({
-        error: `Notification subscription expired for ${targetRole}. Please re-enable on that phone.`
+  let sentCount = 0;
+  let changed = false;
+
+  for (const id of targetIds) {
+    try {
+      await webpush.sendNotification(subs[id], JSON.stringify(payload), {
+        urgency: 'high',
+        TTL: 60
       });
+      sentCount++;
+    } catch (err) {
+      if (err.statusCode === 404 || err.statusCode === 410) {
+        delete subs[id];
+        changed = true;
+      }
     }
-    res.status(500).json({ error: 'Failed to send push notification' });
   }
+
+  if (changed) {
+    saveSubscriptions(subs);
+  }
+
+  if (sentCount === 0) {
+    return res.status(410).json({
+      error: 'Other phone subscription expired. Ask them to open the Calculator app once.'
+    });
+  }
+
+  res.json({ ok: true, sentCount, payload });
 });
 
 app.listen(PORT, () => {
