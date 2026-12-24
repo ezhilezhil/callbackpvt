@@ -216,9 +216,9 @@ app.post('/api/notify', async (req, res) => {
 
   for (const id of targetIds) {
     try {
-      await webpush.sendNotification(subs[id], JSON.stringify(payload), {
+           await webpush.sendNotification(subs[id], JSON.stringify(payload), {
         urgency: 'high',
-        TTL: 60
+        TTL: 86400
       });
       sentCount++;
     } catch (err) {
